@@ -20,6 +20,15 @@ public sealed class ScoreLibrary
         ["Drop D · D A D G B E"] = [64, 59, 55, 50, 45, 38],
         ["E♭ standard · E♭ A♭ D♭ G♭ B♭ E♭"] = [63, 58, 54, 49, 44, 39],
         ["D standard · D G C F A D"] = [62, 57, 53, 48, 43, 38],
+        ["Drop C · C G C F A D"] = [62, 57, 53, 48, 43, 36],
+        ["C standard · C F B♭ E♭ G C"] = [60, 55, 51, 46, 41, 36],
+        ["Open G · D G D G B D"] = [62, 59, 55, 50, 43, 38],
+        ["Open D · D A D F♯ A D"] = [62, 57, 54, 50, 45, 38],
+        ["DADGAD · D A D G A D"] = [62, 57, 55, 50, 45, 38],
+        ["7-string standard · B E A D G B E"] = [64, 59, 55, 50, 45, 40, 35],
+        ["7-string Drop A · A E A D G B E"] = [64, 59, 55, 50, 45, 40, 33],
+        ["4-string Bass · E A D G"] = [43, 38, 33, 28],
+        ["5-string Bass · B E A D G"] = [43, 38, 33, 28, 23],
     };
 
     public ScoreLibrary(PracticeStore store, string? settingsPath = null)
@@ -162,10 +171,10 @@ public sealed class ScoreLibrary
             var measure = new XElement("measure", new XAttribute("number", index + 1));
             if (index == 0)
             {
-                var staff = new XElement("staff-details", new XElement("staff-lines", 6));
-                for (int line = 1; line <= 6; line++)
+                var staff = new XElement("staff-details", new XElement("staff-lines", tuning.Length));
+                for (int line = 1; line <= tuning.Length; line++)
                 {
-                    int note = tuning[6 - line];
+                    int note = tuning[tuning.Length - line];
                     string[] steps = ["C", "C", "D", "D", "E", "F", "F", "G", "G", "A", "A", "B"];
                     var pitch = new XElement("staff-tuning", new XAttribute("line", line), new XElement("tuning-step", steps[note % 12]));
                     if (new[] { 1, 3, 6, 8, 10 }.Contains(note % 12)) pitch.Add(new XElement("tuning-alter", 1));

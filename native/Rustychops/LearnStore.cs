@@ -6,6 +6,7 @@ namespace Rustychops;
 public sealed record LessonPart(string Id, string Title, string Instruction, string? Tab = null);
 public sealed record GuitarLesson(string Id, string Title, string Level, string Outcome, LessonPart[] Parts);
 public sealed record LearningAchievement(string Id, string Title, string Detail, double Current, double Target);
+public enum LessonPartStatus { Todo, Done, Review }
 
 public sealed class LearnStore
 {
@@ -14,21 +15,76 @@ public sealed class LearnStore
     public string? LastLesson { get; set; }
     public string? LastPart { get; set; }
     public HashSet<string> Completed { get; set; } = [];
+    public HashSet<string> Review { get; set; } = [];
     public Dictionary<string, double> PracticeSeconds { get; set; } = [];
     public Dictionary<string, DateTimeOffset> Unlocked { get; set; } = [];
     public double TotalSeconds => PracticeSeconds.Values.Sum();
     public static string DefaultPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Rustychops", "learn.json");
     public static string Key(string lesson, string part) => lesson + "/" + part;
     public bool IsComplete(GuitarLesson lesson) => lesson.Parts.All(part => Completed.Contains(Key(lesson.Id, part.Id)));
+    public LessonPartStatus StatusOf(string lesson, string part)
+    {
+        var key = Key(lesson, part);
+        if (Completed.Contains(key)) return LessonPartStatus.Done;
+        if (Review.Contains(key)) return LessonPartStatus.Review;
+        return LessonPartStatus.Todo;
+    }
+    private static void RequirePart(string lesson, string part)
+    {
+        if (!LessonCatalog.All.Any(item => item.Id == lesson && item.Parts.Any(step => step.Id == part)))
+            throw new ArgumentException("Unknown lesson part.");
+    }
     public void Complete(string lesson, string part)
     {
-        if (!LessonCatalog.All.Any(item => item.Id == lesson && item.Parts.Any(step => step.Id == part))) throw new ArgumentException("Unknown lesson part.");
-        Completed.Add(Key(lesson, part)); Evaluate();
+        RequirePart(lesson, part);
+        var key = Key(lesson, part);
+        Review.Remove(key);
+        Completed.Add(key);
+        Evaluate();
+    }
+    public void MarkForReview(string lesson, string part)
+    {
+        RequirePart(lesson, part);
+        var key = Key(lesson, part);
+        Completed.Remove(key);
+        Review.Add(key);
+    }
+    public void ClearStatus(string lesson, string part)
+    {
+        RequirePart(lesson, part);
+        var key = Key(lesson, part);
+        Completed.Remove(key);
+        Review.Remove(key);
+    }
+    public LessonPartStatus CycleStatus(string lesson, string part)
+    {
+        var current = StatusOf(lesson, part);
+        switch (current)
+        {
+            case LessonPartStatus.Todo:
+                Complete(lesson, part);
+                return LessonPartStatus.Done;
+            case LessonPartStatus.Done:
+                MarkForReview(lesson, part);
+                return LessonPartStatus.Review;
+            default:
+                ClearStatus(lesson, part);
+                return LessonPartStatus.Todo;
+        }
+    }
+    public void ResetProgress()
+    {
+        Completed.Clear();
+        Review.Clear();
+        PracticeSeconds.Clear();
+        Unlocked.Clear();
+        LastLesson = null;
+        LastPart = null;
     }
     public void AddTime(string lesson, string part, double seconds)
     {
         if (!double.IsFinite(seconds) || seconds < 0) throw new ArgumentException("Invalid practice duration.");
-        if (!LessonCatalog.All.Any(item => item.Id == lesson && item.Parts.Any(step => step.Id == part))) throw new ArgumentException("Unknown lesson part.");
+        RequirePart(lesson, part);
         var key = Key(lesson, part); PracticeSeconds[key] = PracticeSeconds.GetValueOrDefault(key) + seconds; Evaluate();
     }
     public LearningAchievement[] Achievements =>
@@ -47,6 +103,7 @@ public sealed class LearnStore
         if (!File.Exists(path)) return new();
         var value = JsonSerializer.Deserialize<LearnStore>(File.ReadAllText(path)) ?? throw new InvalidDataException("Learning profile is empty.");
         if (value.Version != 1 || value.Completed == null || value.PracticeSeconds == null || value.Unlocked == null || value.PracticeSeconds.Values.Any(seconds => !double.IsFinite(seconds) || seconds < 0)) throw new InvalidDataException("Learning profile is not supported or is damaged.");
+        value.Review ??= [];
         return value;
     }
     public void Save(string? path = null)

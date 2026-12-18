@@ -17,6 +17,7 @@ public sealed class AudioInput : IDisposable
     public int SessionVersion { get; private set; }
     public int Channel { get; set; }
     public int ChannelCount => _capture?.WaveFormat.Channels ?? 1;
+    public int SampleRate => _capture?.WaveFormat.SampleRate ?? 48000;
     public bool Running => _capture != null;
     public event Action<string>? Stopped;
 

@@ -1,16 +1,19 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace Rustychops;
 
-public sealed class LearnPage : ScrollViewer
+public sealed class LearnPage : Grid
 {
     private readonly LearnStore _store;
     private readonly string _path;
     private readonly StackPanel _body = new();
+    private readonly ScrollViewer _learnScroll;
+    private readonly ProfilePage _profileView;
     private readonly Stopwatch _clock = new();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly TextBlock _elapsed = Label("");
@@ -19,26 +22,43 @@ public sealed class LearnPage : ScrollViewer
     private LessonPart? _part;
     private bool _guided;
     private bool _writable = true;
+    private string? _storageWarning;
     private double _savedElapsed;
     public event Action<string>? ListenRequested;
     public event Action? StopRequested;
     public event Action? ProfileRequested;
+    public event Action? LearnViewRequested;
     public event Action? SettingsRequested;
     public event Action<double, bool>? TransportChanged;
+    public event Action<string>? ToastRequested;
     public double ExampleSpeed { get; private set; } = 1;
     public bool ExampleLoop { get; private set; }
     public LearnStore Store => _store;
-    public bool IsPracticing => _clock.IsRunning;
+    public bool IsPracticing => _clock.IsRunning || _profileView.IsTimerRunning;
+    public bool IsShowingProfile => _profileView.Visibility == Visibility.Visible;
     public LearnPage(string? path = null)
     {
         _path = path ?? LearnStore.DefaultPath;
         try { _store = LearnStore.Load(_path); }
-        catch (Exception error) { _store = new(); _writable = false; _notice.Text = "Your saved profile could not be read. It has been preserved. " + error.Message; }
-        Content = _body; VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        catch (Exception error)
+        {
+            _store = new();
+            _writable = false;
+            _storageWarning = "Your saved profile could not be read. It has been preserved. " + error.Message;
+            _notice.Text = _storageWarning;
+        }
+        _learnScroll = new ScrollViewer { Content = _body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        _profileView = new ProfilePage(_store, Save, () => _storageWarning) { Visibility = Visibility.Collapsed };
+        _profileView.OpenLessonRequested += (lesson, partId) => { LearnViewRequested?.Invoke(); OpenLesson(lesson, partId); };
+        _profileView.LearnHomeRequested += () => { LearnViewRequested?.Invoke(); ShowHome(); };
+        _profileView.ToastRequested += msg => ToastRequested?.Invoke(msg);
+        Children.Add(_learnScroll);
+        Children.Add(_profileView);
         _timer.Tick += (_, _) => { UpdateClock(); if (_clock.Elapsed.TotalSeconds - _savedElapsed >= 10) Flush(); };
         _timer.Start(); ShowHome();
     }
-    public void PausePractice() { _clock.Stop(); Flush(); UpdateClock(); StopRequested?.Invoke(); }
+    public bool HandleProfileKeyDown(KeyEventArgs e) => IsShowingProfile && _profileView.HandleKeyDown(e);
+    public void PausePractice() { _clock.Stop(); Flush(); _profileView.PauseAndFlushTimer(); UpdateClock(); StopRequested?.Invoke(); }
     public void Shutdown() { PausePractice(); _timer.Stop(); }
     private void Flush()
     {
@@ -52,11 +72,13 @@ public sealed class LearnPage : ScrollViewer
     private void Save()
     {
         if (!_writable) return;
-        try { _store.Save(_path); _notice.Text = "Progress saved locally · Completion is self-assessed."; }
-        catch (Exception error) { _notice.Text = "Progress could not be saved: " + error.Message; }
+        try { _store.Save(_path); _storageWarning = null; _notice.Text = "Progress saved locally · Completion is self-assessed."; }
+        catch (Exception error) { _storageWarning = "Progress could not be saved: " + error.Message; _notice.Text = _storageWarning; }
     }
     private void BeginPage(string title, string subtitle)
     {
+        _profileView.Visibility = Visibility.Collapsed;
+        _learnScroll.Visibility = Visibility.Visible;
         if (_elapsed.Parent is Panel parent) parent.Children.Remove(_elapsed);
         _body.Children.Clear(); _body.Children.Add(Label(title, 30)); _body.Children.Add(Label(subtitle, 14)); _body.Children.Add(_notice);
     }
@@ -122,7 +144,7 @@ public sealed class LearnPage : ScrollViewer
         practice.Children.Add(toggle); practice.Children.Add(_elapsed); _body.Children.Add(practice); UpdateClock();
         _body.Children.Add(Label("Start the timer when you play. Pause for breaks. Leaving Learn or minimizing the app pauses it. Mark each part complete when you feel comfortable; this is not automatic pitch scoring."));
         bool complete = _store.Completed.Contains(LearnStore.Key(lesson.Id, part.Id));
-        _body.Children.Add(Action(complete ? "✓ Completed · mark for review" : "Mark this part complete", () => { PausePractice(); if (complete) _store.Completed.Remove(LearnStore.Key(lesson.Id, part.Id)); else _store.Complete(lesson.Id, part.Id); Save(); RenderLesson(); }));
+        _body.Children.Add(Action(complete ? "✓ Completed · mark for review" : "Mark this part complete", () => { PausePractice(); if (complete) _store.MarkForReview(lesson.Id, part.Id); else _store.Complete(lesson.Id, part.Id); Save(); RenderLesson(); }));
         int index = Array.IndexOf(lesson.Parts, part);
         if (index + 1 < lesson.Parts.Length) _body.Children.Add(Action("Next part →", () => OpenLesson(lesson, lesson.Parts[index + 1].Id)));
         else if (_guided && Array.IndexOf(LessonCatalog.All, lesson) + 1 < LessonCatalog.All.Length) _body.Children.Add(Action("Next lesson →", () => OpenLesson(LessonCatalog.All[Array.IndexOf(LessonCatalog.All, lesson) + 1])));
@@ -131,29 +153,12 @@ public sealed class LearnPage : ScrollViewer
     private void UpdateClock() => _elapsed.Text = $"This session: {_clock.Elapsed:hh\\:mm\\:ss} · Total practice: {Duration(_store.TotalSeconds + Math.Max(0, _clock.Elapsed.TotalSeconds - _savedElapsed))}";
     public void ShowProfile()
     {
-        PausePractice(); BeginPage("Your profile", "Your practice, lesson progress and achievements — saved on this computer.");
-        var name = new TextBox { Text = _store.Name, MaxLength = 60, Width = 280, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(4, 8, 4, 8) }; _body.Children.Add(Label("Display name")); _body.Children.Add(name);
-        _body.Children.Add(Action("Save name", () => { _store.Name = string.IsNullOrWhiteSpace(name.Text) ? "Guitarist" : name.Text.Trim(); Save(); }));
-        _body.Children.Add(Label($"{Duration(_store.TotalSeconds)} practiced · {_store.Completed.Count} parts · {LessonCatalog.All.Count(_store.IsComplete)}/{LessonCatalog.All.Length} lessons completed", 20));
-        _body.Children.Add(Action("Back to Learn", ShowHome));
-        _body.Children.Add(Label("Achievements", 24));
-        foreach (var achievement in _store.Achievements)
-        {
-            bool unlocked = _store.Unlocked.ContainsKey(achievement.Id);
-            _body.Children.Add(Label((unlocked ? "★ " : "○ ") + achievement.Title, 18));
-            _body.Children.Add(Label(achievement.Detail + (unlocked ? $" · Unlocked {_store.Unlocked[achievement.Id].ToLocalTime():d}" : $" · {Math.Min(100, achievement.Current / achievement.Target * 100):0}%")));
-            _body.Children.Add(new ProgressBar { Minimum = 0, Maximum = achievement.Target, Value = Math.Min(achievement.Current, achievement.Target), Height = 7, Margin = new Thickness(4, 2, 4, 12), Foreground = Brushes.GreenYellow });
-        }
-        _body.Children.Add(Label("Lesson progress", 24));
-        foreach (var lesson in LessonCatalog.All)
-        {
-            var panel = new StackPanel(); panel.Children.Add(Action(lesson.Title, () => OpenLesson(lesson)));
-            foreach (var part in lesson.Parts) { var key = LearnStore.Key(lesson.Id, part.Id); panel.Children.Add(Label($"{(_store.Completed.Contains(key) ? "✓" : "○")} {part.Title} · {Duration(_store.PracticeSeconds.GetValueOrDefault(key))}")); }
-            _body.Children.Add(Card(panel));
-        }
-        _body.Children.Add(Label("Achievements celebrate practice and self-reported completion. Earned achievements stay unlocked when you mark a part for review."));
+        PausePractice();
+        _learnScroll.Visibility = Visibility.Collapsed;
+        _profileView.Visibility = Visibility.Visible;
+        _profileView.Refresh();
     }
-    public static string Duration(double seconds) => seconds < 60 ? $"{seconds:0}s" : seconds < 3600 ? $"{seconds / 60:0} min" : $"{(int)(seconds / 3600)}h {(int)(seconds % 3600 / 60)}m";
+    public static string Duration(double seconds) => ProfilePage.FormatDuration(seconds);
     private static TextBlock Label(string text, double size = 13) => new() { Text = text, FontSize = size, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 5, 4, 8) };
     private static Button Action(string text, Action action) { var button = new Button { Content = text, HorizontalAlignment = HorizontalAlignment.Left }; button.Click += (_, _) => action(); return button; }
     private static Border Card(UIElement child) => new() { Child = child, Background = new SolidColorBrush(Color.FromRgb(18, 20, 25)), CornerRadius = new CornerRadius(8), Padding = new Thickness(14), Margin = new Thickness(0, 10, 0, 10) };

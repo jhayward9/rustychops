@@ -105,6 +105,42 @@ internal static class Program
    library.Delete(converted); Require(store.Library.Count == 1 && File.Exists(importPath) && !File.Exists(converted.Path) && !File.Exists(added.Path),"Delete removes library copies and preserves imported source");
    added = library.Add(importPath);
    Console.WriteLine("PASS editor chords, rests, durations, undo/redo, tempo/key, measures, local save, notes, export and safe deletion");
+
+   // Guitar Pro editor extended model & GP7 round-trip verification
+   var gpDoc = new ScoreDocument(library.Read(created));
+   gpDoc.SetStringFret(0, 0, 1, 0, 0, 0, 1, autoSplitRest: true);
+   gpDoc.SetStringFret(0, 0, 1, 0, 0, 0, 12, autoSplitRest: true, coalesce: true);
+   Require(gpDoc.GetNote(0, 0, 1, 0, 0, 0)?.Fret == 12, "Direct string fret entry auto-splits rest and coalesces two-digit fret");
+   gpDoc.Undo();
+   Require(gpDoc.GetNote(0, 0, 1, 0, 0, 0) == null, "Coalesced two-digit fret undoes in one step");
+   gpDoc.Redo();
+   gpDoc.SetStringFret(0, 0, 1, 0, 1, 0, 14, autoSplitRest: true);
+   gpDoc.ToggleHammerPull(0, 0, 1, 0, [0], 0);
+   gpDoc.SetSlideOut(0, 0, 1, 0, [0], AlphaTab.Model.SlideOutType.Legato, 0);
+   gpDoc.SetBend(0, 0, 1, 0, 0, 0, [(0, 0), (30, 4), (60, 4)]);
+   gpDoc.SetVibrato(0, 0, 1, 0, [0], AlphaTab.Model.VibratoType.Slight, 0);
+   gpDoc.SetHarmonic(0, 0, 1, 0, [0], AlphaTab.Model.HarmonicType.Natural, 0);
+   gpDoc.ToggleLetRing(0, 0, 1, 0, [0]);
+   gpDoc.SetBeatTuplet(0, 0, 1, 0, [0], 3, 2);
+   gpDoc.SetSection(1, "A", "Chorus");
+   gpDoc.ToggleRepeatStart(1);
+   gpDoc.SetRepeatEnd(1, 2);
+   var techNote = gpDoc.GetNote(0, 0, 1, 0, 0, 0)!;
+   Require(techNote.IsHammerPullOrigin && techNote.SlideOutType == AlphaTab.Model.SlideOutType.Legato && techNote.HasBend && techNote.Vibrato == AlphaTab.Model.VibratoType.Slight && techNote.HarmonicType == AlphaTab.Model.HarmonicType.Natural && techNote.IsLetRing,
+       $"Guitar techniques survive GP7 round-trip (hp={techNote.IsHammerPullOrigin}, slide={techNote.SlideOutType}, bend={techNote.HasBend}, vib={techNote.Vibrato}, harm={techNote.HarmonicType}, lr={techNote.IsLetRing})");
+   Require(gpDoc.Score.MasterBars[1].Section?.Text == "Chorus" && gpDoc.Score.MasterBars[1].IsRepeatStart && gpDoc.Score.MasterBars[1].RepeatCount == 2, "Section markers and repeats survive GP7 round-trip");
+   var copied = gpDoc.CopyBeats(0, 0, 1, 0, [0]);
+   gpDoc.PasteBeats(0, 0, 1, 0, 1, copied);
+   Require(gpDoc.GetNote(0, 0, 1, 0, 1, 0)?.Fret == 12 && gpDoc.GetNote(0, 0, 1, 0, 1, 0)!.HasBend, "Clipboard copy/paste preserves frets and techniques");
+   gpDoc.DuplicateMeasure(1);
+   Require(gpDoc.Score.MasterBars.Count == 5 && gpDoc.GetNote(0, 0, 2, 0, 0, 0)?.Fret == 12, "Duplicate measure copies bar contents");
+   int bassIdx = gpDoc.AddTrack(new TrackTemplate("Bass", 34, [43, 38, 33, 28]));
+   Require(gpDoc.Score.Tracks.Count == 2 && gpDoc.Score.Tracks[bassIdx].Staves[0].Tuning.Count == 4, "Multi-track addition creates aligned bass track");
+   gpDoc.SetStaffTuning(bassIdx, 0, [43, 38, 33, 26], 2);
+   Require(gpDoc.Score.Tracks[bassIdx].Staves[0].Capo == 2 && gpDoc.Score.Tracks[bassIdx].Staves[0].Tuning[3] == 26, "Track tuning and capo persist through GP7 round-trip");
+   gpDoc.RemoveTrack(bassIdx);
+   Require(gpDoc.Score.Tracks.Count == 1, "Track removal maintains score integrity");
+   Console.WriteLine("PASS Guitar Pro editor techniques, repeats, sections, clipboard, duplicate bar, and multi-track/tuning round-trips");
    foreach (var device in AudioInput.Devices(DataFlow.Capture)) Console.WriteLine($"INPUT {device.Name} [{device.Id}]");
    foreach (var device in AudioInput.Devices(DataFlow.Render)) Console.WriteLine($"OUTPUT {device.Name} [{device.Id}]");
    if (args.Contains("--capture"))
@@ -158,13 +194,16 @@ internal static class Program
       var editor = Descendants(window).OfType<ScoreEditorPage>().Single();
       if (!editor.NotationReady) return;
       Require(window.GuitarConnected && window.GuitarConnectionVersion == guitarVersion,"Editing preserves guitar capture");
-      var inspectorTabs = Descendants(editor).OfType<System.Windows.Controls.TabControl>().Single(); inspectorTabs.SelectedIndex=1; window.UpdateLayout();
-      Descendants(editor).OfType<System.Windows.Controls.Button>().Single(button=>Equals(button.Content,"Split full-measure rest")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-      inspectorTabs.SelectedIndex=0; window.UpdateLayout();
-      var fretBoxes = Descendants(editor).OfType<System.Windows.Controls.TextBox>().Where(box => box.ToolTip is string text && text.StartsWith("String ")).ToList();
-      Require(fretBoxes.Count == 6,"Editor exposes six guitar strings"); fretBoxes[0].Text="5"; fretBoxes[1].Text="3";
-      Descendants(editor).OfType<System.Windows.Controls.Button>().Single(button=>Equals(button.Content,"Apply beat")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-      Require(editor.Document!.Score.Tracks[0].Staves[0].Bars[0].Voices[0].Beats[0].Notes.Count==2,"Editor UI applies chord fret entry");
+      // Direct Guitar Pro style string/fret entry with automatic full-bar rest splitting
+      editor.SelectBeat(0, 0, 0);
+      editor.EnterFretDigit(5);
+      editor.SelectBeat(0, 0, 1);
+      editor.EnterFretDigit(3);
+      editor.SelectBeat(0, 1, 0);
+      editor.EnterFretDigit(1);
+      editor.EnterFretDigit(2);
+      Require(editor.Document!.Score.Tracks[0].Staves[0].Bars[0].Voices[0].Beats[0].Notes.Count==2,"Direct on-canvas chord fret entry works");
+      Require(editor.Document!.GetNote(0,0,0,0,1,0)?.Fret==12,"Two-digit fret buffer combines 1+2 to fret 12");
       Require(editor.Save(),"Editor saves through UI"); phase=5;
      }
      else if(phase==5)
@@ -172,6 +211,10 @@ internal static class Program
       var editor = Descendants(window).OfType<ScoreEditorPage>().Single(); if(!editor.NotationReady) return;
       Require(editor.NotationApi!.Score!.Tracks[0].Staves[0].Bars[0].Voices[0].Beats[0].Notes.Count==2,"Native notation preview displays edited chord");
       Snapshot(window,Path.Combine(artifacts,"native-editor.png"));
+      editor.ToggleFretboardPanel();
+      window.UpdateLayout();
+      Snapshot(window,Path.Combine(artifacts,"native-editor-fretboard.png"));
+      editor.ToggleFretboardPanel();
       timer.Stop();
       Descendants(editor).OfType<System.Windows.Controls.Button>().Single(button=>Equals(button.Content,"▶ Play")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
       await Task.Delay(1500); Require(window.PracticeApi.PlayerState==AlphaTab.Synth.PlayerState.Playing,"Playback starts inside score workspace");
@@ -192,7 +235,7 @@ internal static class Program
       var editor = Descendants(window).OfType<ScoreEditorPage>().Single(); if(!editor.NotationReady) return;
       Require(editor.Entry?.Path==created.Path && editor.NotationApi?.Score?.Title=="Edited guitar song","Library Edit opens the shared notation workspace");
       Snapshot(window,Path.Combine(artifacts,"native-library-editor.png"));
-      Descendants(editor).OfType<System.Windows.Controls.Button>().Single(button=>Equals(button.Content,"Next beat")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+      editor.SelectBeat(0, 1);
       Require(!editor.Document!.Dirty,"Beat navigation does not alter saved score");
       window.LoadScore(created.Path); Require(window.PracticeApi.Score?.Title == "Edited guitar song","Created library score opens for practice");
       window.LoadScore(importPath); Require(window.PracticeApi.Score?.Title.Replace((char)160,' ') == "Native Guitar Import Check", "Native open-score workflow"); Console.WriteLine("PASS native library, new score and open-score workflows"); Require(window.GuitarConnected && window.GuitarConnectionVersion == guitarVersion, "Practice navigation and score imports preserve capture"); Console.WriteLine("PASS guitar connection remains open across screens and imports");
